@@ -9,7 +9,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-func TestShouldIgnoreIncomingMessageTreatsAtAIPhraseAsBotMention(t *testing.T) {
+func TestShouldIgnoreIncomingMessageIgnoresAtAIPhraseWithoutBotMention(t *testing.T) {
 	t.Parallel()
 
 	message := new(discordgo.Message)
@@ -17,21 +17,49 @@ func TestShouldIgnoreIncomingMessageTreatsAtAIPhraseAsBotMention(t *testing.T) {
 	message.GuildID = "guild-1"
 	message.Content = "hi at ai"
 
-	if shouldIgnoreIncomingMessage(message, "bot-user") {
-		t.Fatal("expected at ai phrase to be accepted as a bot mention")
+	if !shouldIgnoreIncomingMessage(message, "bot-user") {
+		t.Fatal("expected at ai phrase to be ignored without direct bot mention")
 	}
 }
 
-func TestMessageMentionsBotMatchesAtAIPhraseAnywhere(t *testing.T) {
+func TestShouldIgnoreIncomingMessageAcceptsDirectBotMention(t *testing.T) {
 	t.Parallel()
 
-	testCases := []string{
+	message := new(discordgo.Message)
+	message.Author = newDiscordUser("user-1", false)
+	message.GuildID = "guild-1"
+	message.Content = "<@bot-user> hi"
+
+	if shouldIgnoreIncomingMessage(message, "bot-user") {
+		t.Fatal("expected direct bot mention to be accepted")
+	}
+}
+
+func TestMessageMentionsBotRequiresDirectMention(t *testing.T) {
+	t.Parallel()
+
+	ignoredCases := []string{
 		"at ai hi",
 		"hi at ai",
 		"please look at ai benchmarks",
 	}
 
-	for _, content := range testCases {
+	for _, content := range ignoredCases {
+		message := new(discordgo.Message)
+		message.Content = content
+
+		if messageMentionsBot(message, "bot-user") {
+			t.Fatalf("expected message to not mention bot: %q", content)
+		}
+	}
+
+	acceptedCases := []string{
+		"<@bot-user> hi",
+		"hi <@bot-user>",
+		"<@!bot-user> hi",
+	}
+
+	for _, content := range acceptedCases {
 		message := new(discordgo.Message)
 		message.Content = content
 
@@ -41,15 +69,16 @@ func TestMessageMentionsBotMatchesAtAIPhraseAnywhere(t *testing.T) {
 	}
 }
 
-func TestTrimBotMentionRemovesAtAIPhrasesAnywhere(t *testing.T) {
+func TestTrimBotMentionRemovesBotMentions(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]string{
-		"  at   ai: explain this image":      "explain this image",
-		"hi at ai":                           "hi",
-		"please at ai explain this image":    "please explain this image",
-		"at ai hi at ai":                     "hi",
-		"hello, at ai please summarize this": "hello, please summarize this",
+		"<@bot-user>: explain this image":     "explain this image",
+		"hi <@bot-user>":                      "hi",
+		"<@!bot-user> explain this image":     "explain this image",
+		"<@bot-user> hi <@bot-user>":          "hi",
+		"hello, <@bot-user> please summarize": "hello, please summarize",
+		"<@bot-user> at ai test":              "at ai test",
 	}
 
 	for input, want := range testCases {
@@ -71,7 +100,7 @@ func TestTrimBotMentionLeavesMessagesWithoutMentionsUnchanged(t *testing.T) {
 	}
 }
 
-func TestResolveParentMessageDoesNotChainMessagesContainingAtAIPhrase(t *testing.T) {
+func TestResolveParentMessageDoesNotChainMessagesContainingBotMention(t *testing.T) {
 	t.Parallel()
 
 	const testMentionChannelID = "channel-1"
@@ -117,7 +146,7 @@ func TestResolveParentMessageDoesNotChainMessagesContainingAtAIPhrase(t *testing
 	message.ChannelID = channel.ID
 	message.GuildID = guild.ID
 	message.Author = newDiscordUser("user-1", false)
-	message.Content = "continue at ai"
+	message.Content = "<@bot-user> continue"
 
 	parent, failed := instance.resolveParentMessage(message, "bot-user")
 	if failed {

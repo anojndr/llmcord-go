@@ -6,7 +6,7 @@ It turns Discord reply chains into a frontend for OpenAI-compatible chat-complet
 
 ## Highlights
 
-- Reply-chain conversations in guilds, DMs, and public threads; triggered by bot mentions or `at ai`
+- Reply-chain conversations in guilds, DMs, and public threads; triggered by bot mentions
 - Real-time streaming replies with a live progress embed (stage checklist, progress bar, elapsed timer, and the web search queries plus how many sources the model is reading while it writes the answer), plus `Show Thinking`, `Show Sources`, `View response better on GitHub Gist` (publishes the full reply as a GitHub Gist), and `Export` (downloads the reply chain as a standalone HTML file); a few seconds after a reply finishes, the bot re-reads it and restores the final text if Discord still shows an earlier streaming frame
 - Multimodal input: images, audio, video, PDFs, DOCX, PPTX, and generic file attachments
 - URL enrichment for TikTok, Facebook, YouTube, Reddit, and generic websites (Firecrawl Scrape when a Firecrawl key is set)
@@ -122,7 +122,7 @@ Generic website URL extraction follows `extraction_order` (default Firecrawl -> 
 
 ## Usage
 
-- Mention the bot in a guild channel, or write `at ai`
+- Mention the bot in a guild channel
 - Reply to a message to continue the conversation
 - `/model-non-agent`: switch the main reply model
 - `/searchtype`: switch the fallback Exa Search mode (`instant`, `fast`, `auto`, `deep-lite`, `deep`, `deep-reasoning`; lowest to highest latency; providers with `exa_search_type` override it)

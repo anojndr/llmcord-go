@@ -10,11 +10,8 @@ import (
 )
 
 var atAIMentionRegexp = regexp.MustCompile(`(?i)\bat\s+ai\b`)
-var atAIMentionPrefixRegexp = regexp.MustCompile(`(?i)^\s*at\s+ai(?:$|[\s,.:;!?-]+)`)
-var atAIMentionStripRegexp = regexp.MustCompile(`(?i)\bat\s+ai\b(?:[^\S\n]*[,.:;!?-]+)?`)
 var userMessagePrefixRegexp = regexp.MustCompile(`^\s*(<@!?[^>]+>:\s*)`)
 var horizontalWhitespaceRegexp = regexp.MustCompile(`[^\S\n]+`)
-var whitespaceBeforePunctuationRegexp = regexp.MustCompile(`([^\S\n]+)([,.:;!?])`)
 
 func runeCount(text string) int {
 	count := 0
@@ -121,37 +118,23 @@ func containsFold(text, fragment string) bool {
 }
 
 func trimBotMention(text, botID string) string {
-	if strings.HasPrefix(text, "<@") {
-		for _, mention := range []string{
-			"<@" + botID + ">",
-			"<@!" + botID + ">",
-		} {
-			trimmedText, found := strings.CutPrefix(text, mention)
-			if found {
-				return strings.TrimSpace(trimmedText)
-			}
-		}
-	}
-
-	prefixStripped := false
-
-	if loc := atAIMentionPrefixRegexp.FindStringIndex(text); loc != nil {
-		text = text[loc[1]:]
-		prefixStripped = true
-	}
-
-	if !hasAtAIMention(text) {
-		if prefixStripped {
-			return strings.TrimSpace(text)
-		}
-
+	if botID == "" {
 		return text
 	}
 
-	text = atAIMentionStripRegexp.ReplaceAllString(text, " ")
-	text = horizontalWhitespaceRegexp.ReplaceAllString(text, " ")
-	text = whitespaceBeforePunctuationRegexp.ReplaceAllString(text, "$2")
+	mention1 := "<@" + botID + ">"
+	mention2 := "<@!" + botID + ">"
 
+	if !strings.Contains(text, mention1) && !strings.Contains(text, mention2) {
+		return text
+	}
+
+	text = strings.ReplaceAll(text, mention1, "")
+	text = strings.ReplaceAll(text, mention2, "")
+	text = horizontalWhitespaceRegexp.ReplaceAllString(text, " ")
+	text = strings.TrimSpace(text)
+	text = strings.TrimPrefix(text, ":")
+	text = strings.TrimPrefix(text, ",")
 	return strings.TrimSpace(text)
 }
 

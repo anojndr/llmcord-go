@@ -214,7 +214,16 @@ func isDirectMessage(message *discordgo.Message) bool {
 }
 
 func messageMentionsBot(message *discordgo.Message, botUserID string) bool {
-	return messageMentionsUser(message, botUserID) || hasAtAIMention(message.Content)
+	if botUserID == "" {
+		return false
+	}
+
+	if messageMentionsUser(message, botUserID) {
+		return true
+	}
+
+	return strings.Contains(message.Content, "<@"+botUserID+">") ||
+		strings.Contains(message.Content, "<@!"+botUserID+">")
 }
 
 func messageMentionsUser(message *discordgo.Message, userID string) bool {

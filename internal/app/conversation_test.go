@@ -273,7 +273,7 @@ func TestBuildConversationStopsAtDirectRepliedUserMessage(t *testing.T) {
 	rootMessage.ID = rootMessageID
 	rootMessage.ChannelID = channelID
 	rootMessage.Author = newDiscordUser(userID, false)
-	rootMessage.Content = "at ai original prompt"
+	rootMessage.Content = "<@bot-user> original prompt"
 
 	assistantMessage := new(discordgo.Message)
 	assistantMessage.ID = assistantID
@@ -301,7 +301,7 @@ func TestBuildConversationStopsAtDirectRepliedUserMessage(t *testing.T) {
 	followUpMessage.ID = followUpID
 	followUpMessage.ChannelID = channelID
 	followUpMessage.Author = newDiscordUser(userID, false)
-	followUpMessage.Content = "at ai hi"
+	followUpMessage.Content = "<@bot-user> hi"
 	followUpMessage.MessageReference = replyTargetMessage.Reference()
 	followUpMessage.ReferencedMessage = replyTargetMessage
 

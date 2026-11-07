@@ -23,8 +23,8 @@ import (
 
 const (
 	testAssistantNameReminder = "Understood. Your name is Jandron."
-	testEmptyAIMention        = "at ai"
-	testAIMentionQuery        = "at ai hello"
+	testEmptyAIMention        = "<@bot-user>"
+	testAIMentionQuery        = "<@bot-user> hello"
 )
 
 var errSendProgressMessageFailed = errors.New("send progress message failed")
@@ -88,7 +88,7 @@ func TestBuildMessageConversationKeepsEmptyFollowUpQueryAsPlaceholder(t *testing
 	sourceMessage.ID = sourceMessageID
 	sourceMessage.ChannelID = channelID
 	sourceMessage.Author = newDiscordUser(userID, false)
-	sourceMessage.Content = "at ai my name is Jandron"
+	sourceMessage.Content = "<@bot-user> my name is Jandron"
 	setCachedUserNode(instance, sourceMessage, nil, "my name is Jandron")
 
 	assistantMessage := new(discordgo.Message)
@@ -1818,7 +1818,7 @@ func TestBuildMessageConversationKeepsFollowUpQueryPlainForRepliedTextAttachment
 	sourceMessage.ID = sourceMessageID
 	sourceMessage.ChannelID = channelID
 	sourceMessage.Author = newDiscordUser(userID, false)
-	sourceMessage.Content = "at ai what is the text inside this file"
+	sourceMessage.Content = "<@bot-user> what is the text inside this file"
 	sourceMessage.MessageReference = parentMessage.Reference()
 	sourceMessage.ReferencedMessage = parentMessage
 
@@ -1882,7 +1882,7 @@ func TestBuildMessageConversationKeepsFollowUpQueryPlainWhenReplyingToAssistant(
 	sourceMessage.ID = sourceMessageID
 	sourceMessage.ChannelID = channelID
 	sourceMessage.Author = newDiscordUser(userID, false)
-	sourceMessage.Content = "at ai my name is Jandron"
+	sourceMessage.Content = "<@bot-user> my name is Jandron"
 	setCachedUserNode(instance, sourceMessage, nil, "my name is Jandron")
 
 	assistantMessage := new(discordgo.Message)
@@ -1907,7 +1907,7 @@ func TestBuildMessageConversationKeepsFollowUpQueryPlainWhenReplyingToAssistant(
 	followUpMessage.ID = followUpMessageID
 	followUpMessage.ChannelID = channelID
 	followUpMessage.Author = newDiscordUser(userID, false)
-	followUpMessage.Content = "at ai what is my name again"
+	followUpMessage.Content = "<@bot-user> what is my name again"
 	followUpMessage.MessageReference = assistantMessage.Reference()
 	followUpMessage.ReferencedMessage = assistantMessage
 	setCachedUserNode(instance, followUpMessage, assistantMessage, "what is my name again")
@@ -2282,7 +2282,8 @@ func newRateLimitedRespondToMessageSourceMessage(
 	sourceMessage.ID = sourceMessageID
 	sourceMessage.ChannelID = channelID
 	sourceMessage.Author = newDiscordUser(userID, false)
-	sourceMessage.Content = "at ai hello"
+	sourceMessage.Content = "<@bot-user> hello"
+	sourceMessage.Mentions = []*discordgo.User{newDiscordUser("bot-user", true)}
 
 	return sourceMessage
 }
