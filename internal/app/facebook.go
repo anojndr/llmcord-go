@@ -23,12 +23,14 @@ import (
 )
 
 const (
-	defaultFacebookGetMyFBProcessURL  = "https://getmyfb.com/process"
-	facebookDefaultFilename           = "facebook.mp4"
-	facebookDefaultMIMEType           = "video/mp4"
-	facebookFilenamePrefix            = "facebook_"
-	facebookGetMyFBLocale             = "en"
-	facebookGetMyFBDownloadUserAgent  = "Mozilla/5.0"
+	defaultFacebookFBDownloaderAjaxURL = "https://fbdownloader.to/api/ajaxSearch"
+	defaultFacebookFGetProcessURL      = "https://fget.io/process"
+	facebookDefaultFilename            = "facebook.mp4"
+	facebookDefaultMIMEType            = "video/mp4"
+	facebookFilenamePrefix             = "facebook_"
+	facebookFGetLocale                 = "en"
+	facebookDownloadUserAgent          = "Mozilla/5.0 (X11; Linux x86_64) " +
+		"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	facebookDefaultHDQualityScore     = 720
 	facebookDefaultSDQualityScore     = 360
 	facebookDownloadCandidateCapacity = 4
@@ -59,11 +61,12 @@ type facebookScraper interface {
 }
 
 type facebookClient struct {
-	httpClient        *http.Client
-	scraper           facebookScraper
-	getMyFBProcessURL string
-	compressorURL     string
-	pollInterval      time.Duration
+	httpClient          *http.Client
+	scraper             facebookScraper
+	fbDownloaderAjaxURL string
+	fgetProcessURL      string
+	compressorURL       string
+	pollInterval        time.Duration
 }
 
 type facebookVideoContent struct {
@@ -88,11 +91,12 @@ func (content facebookVideoContent) mediaPart() contentPart {
 
 func newFacebookClient(httpClient *http.Client) facebookClient {
 	return facebookClient{
-		httpClient:        httpClient,
-		scraper:           httpClient,
-		getMyFBProcessURL: defaultFacebookGetMyFBProcessURL,
-		compressorURL:     defaultAutocompressorBaseURL,
-		pollInterval:      autocompressorDefaultPollInterval,
+		httpClient:          httpClient,
+		scraper:             httpClient,
+		fbDownloaderAjaxURL: defaultFacebookFBDownloaderAjaxURL,
+		fgetProcessURL:      defaultFacebookFGetProcessURL,
+		compressorURL:       defaultAutocompressorBaseURL,
+		pollInterval:        autocompressorDefaultPollInterval,
 	}
 }
 
@@ -201,30 +205,52 @@ func (client facebookClient) fetch(
 		return facebookVideoContent{}, err
 	}
 
-	videoContent, err := client.fetchWithGetMyFB(ctx, normalizedURL)
-	if err != nil {
-		return facebookVideoContent{}, fmt.Errorf("fetch facebook content: %w", err)
+	videoContent, primaryErr := client.fetchWithFBDownloader(ctx, normalizedURL)
+	if primaryErr == nil {
+		return videoContent, nil
 	}
 
-	return videoContent, nil
+	fallbackContent, fallbackErr := client.fetchWithFGet(ctx, normalizedURL)
+	if fallbackErr == nil {
+		return fallbackContent, nil
+	}
+
+	return facebookVideoContent{}, fmt.Errorf(
+		"fetch facebook content: primary (%w), fallback (%w)",
+		primaryErr,
+		fallbackErr,
+	)
 }
 
-func (client facebookClient) fetchWithGetMyFB(
+func (client facebookClient) fetchWithFBDownloader(
 	ctx context.Context,
 	normalizedURL string,
 ) (facebookVideoContent, error) {
-	downloadCandidates, err := client.fetchGetMyFBDownloadCandidates(ctx, normalizedURL)
+	downloadCandidates, err := client.fetchFBDownloaderDownloadCandidates(ctx, normalizedURL)
 	if err != nil {
-		return facebookVideoContent{}, fmt.Errorf("parse getmyfb search results: %w", err)
+		return facebookVideoContent{}, fmt.Errorf("parse fbdownloader search results: %w", err)
 	}
 
-	return client.downloadFacebookVideo(ctx, normalizedURL, downloadCandidates)
+	return client.downloadFacebookVideo(ctx, normalizedURL, downloadCandidates, client.fbDownloaderAjaxURL)
+}
+
+func (client facebookClient) fetchWithFGet(
+	ctx context.Context,
+	normalizedURL string,
+) (facebookVideoContent, error) {
+	downloadCandidates, err := client.fetchFGetDownloadCandidates(ctx, normalizedURL)
+	if err != nil {
+		return facebookVideoContent{}, fmt.Errorf("parse fget search results: %w", err)
+	}
+
+	return client.downloadFacebookVideo(ctx, normalizedURL, downloadCandidates, client.fgetProcessURL)
 }
 
 func (client facebookClient) downloadFacebookVideo(
 	ctx context.Context,
 	normalizedURL string,
 	downloadCandidates []facebookDownloadCandidate,
+	providerURL string,
 ) (facebookVideoContent, error) {
 	var lastErr error
 
@@ -235,6 +261,7 @@ func (client facebookClient) downloadFacebookVideo(
 			ctx,
 			downloadURL,
 			normalizedURL,
+			providerURL,
 		)
 		if err != nil {
 			lastErr = fmt.Errorf("download facebook %s video: %w", candidate.QualityLabel, err)
@@ -287,7 +314,7 @@ func (client facebookClient) downloadFacebookVideo(
 	return facebookVideoContent{}, lastErr
 }
 
-func (client facebookClient) fetchGetMyFBDownloadCandidates(
+func (client facebookClient) fetchFBDownloaderDownloadCandidates(
 	ctx context.Context,
 	facebookURL string,
 ) ([]facebookDownloadCandidate, error) {
@@ -297,17 +324,36 @@ func (client facebookClient) fetchGetMyFBDownloadCandidates(
 	}
 
 	formValues := url.Values{
-		"id":     {facebookURL},
-		"locale": {facebookGetMyFBLocale},
+		"q":  {facebookURL},
+		"vt": {"home"},
 	}
 
-	httpResponse, err := client.scraper.Post(
-		client.getMyFBProcessURL,
-		"application/x-www-form-urlencoded; charset=UTF-8",
+	httpRequest, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		client.fbDownloaderAjaxURL,
 		strings.NewReader(formValues.Encode()),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("send getmyfb request: %w", err)
+		return nil, fmt.Errorf("create fbdownloader request: %w", err)
+	}
+
+	httpRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	httpRequest.Header.Set("User-Agent", facebookDownloadUserAgent)
+	httpRequest.Header.Set("X-Requested-With", "XMLHttpRequest")
+
+	referer, origin := facebookDownloadHeaders(client.fbDownloaderAjaxURL)
+	if referer != "" {
+		httpRequest.Header.Set("Referer", referer)
+	}
+
+	if origin != "" {
+		httpRequest.Header.Set("Origin", origin)
+	}
+
+	httpResponse, err := client.httpClient.Do(httpRequest)
+	if err != nil {
+		return nil, fmt.Errorf("send fbdownloader request: %w", err)
 	}
 
 	defer func() {
@@ -316,12 +362,12 @@ func (client facebookClient) fetchGetMyFBDownloadCandidates(
 
 	responseBody, err := io.ReadAll(httpResponse.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read getmyfb response: %w", err)
+		return nil, fmt.Errorf("read fbdownloader response: %w", err)
 	}
 
 	if httpResponse.StatusCode < http.StatusOK || httpResponse.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf(
-			"getmyfb request failed with status %d: %s: %w",
+			"fbdownloader request failed with status %d: %s: %w",
 			httpResponse.StatusCode,
 			strings.TrimSpace(string(responseBody)),
 			os.ErrInvalid,
@@ -333,23 +379,39 @@ func (client facebookClient) fetchGetMyFBDownloadCandidates(
 		return nil, fmt.Errorf(facebookRequestContextErrorFormat, err)
 	}
 
-	return parseGetMyFBDownloadCandidates(
-		client.getMyFBProcessURL,
-		httpResponse.Header.Get("Hx-Trigger"),
-		responseBody,
-	)
+	return parseFBDownloaderDownloadCandidates(client.fbDownloaderAjaxURL, responseBody)
 }
 
-func parseGetMyFBDownloadCandidates(
-	baseURL, responseTrigger string,
+func parseFBDownloaderDownloadCandidates(
+	baseURL string,
 	responseBody []byte,
 ) ([]facebookDownloadCandidate, error) {
-	trimmedResponseBody, err := normalizedGetMyFBResponseBody(responseBody)
-	if err != nil {
-		return nil, err
+	trimmed := strings.TrimSpace(string(responseBody))
+	if trimmed == "" {
+		return nil, fmt.Errorf("empty fbdownloader response: %w", os.ErrInvalid)
 	}
 
-	document, err := parseFacebookDownloadDocument(trimmedResponseBody, "parse getmyfb result html")
+	var payload struct {
+		Status  string `json:"status"`
+		Data    string `json:"data"`
+		Message string `json:"mess"`
+	}
+
+	err := json.Unmarshal(responseBody, &payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode fbdownloader response: %w", err)
+	}
+
+	if strings.TrimSpace(payload.Data) == "" {
+		message := strings.TrimSpace(payload.Message)
+		if message == "" {
+			message = trimmed
+		}
+
+		return nil, fmt.Errorf("fbdownloader response failed: %s: %w", message, os.ErrInvalid)
+	}
+
+	document, err := parseFacebookDownloadDocument(payload.Data, "parse fbdownloader result html")
 	if err != nil {
 		return nil, err
 	}
@@ -357,17 +419,20 @@ func parseGetMyFBDownloadCandidates(
 	downloadCandidates := collectFacebookDownloadCandidates(
 		document,
 		func(node *html.Node) (facebookDownloadCandidate, bool) {
-			if node.Type != html.ElementNode || node.DataAtom != atom.Li || !hasHTMLClass(node, "results-list-item") {
+			if node.Type != html.ElementNode || node.DataAtom != atom.Tr {
 				return emptyFacebookDownloadCandidate(), false
 			}
 
-			return extractGetMyFBDownloadCandidate(baseURL, node)
+			return extractFBDownloaderDownloadCandidate(baseURL, node)
 		},
 	)
 	if len(downloadCandidates) == 0 {
-		message := getMyFBDownloadErrorMessage(document, responseTrigger, trimmedResponseBody)
+		message := strings.TrimSpace(payload.Message)
+		if message == "" {
+			message = "no direct mp4 download links"
+		}
 
-		return nil, fmt.Errorf("getmyfb response did not include video downloads: %s: %w", message, os.ErrInvalid)
+		return nil, fmt.Errorf("fbdownloader response did not include video downloads: %s: %w", message, os.ErrInvalid)
 	}
 
 	sortFacebookDownloadCandidates(downloadCandidates)
@@ -375,19 +440,41 @@ func parseGetMyFBDownloadCandidates(
 	return downloadCandidates, nil
 }
 
-func extractGetMyFBDownloadCandidate(
+func extractFBDownloaderDownloadCandidate(
 	baseURL string,
 	row *html.Node,
 ) (facebookDownloadCandidate, bool) {
-	qualityLabel := facebookGetMyFBQualityLabel(row)
-	directURL, skipCandidate := getMyFBDownloadCandidateDetails(baseURL, row, qualityLabel)
+	var qualityLabel string
 
-	if skipCandidate || strings.TrimSpace(directURL) == "" {
-		return facebookDownloadCandidate{
-			QualityLabel: "",
-			Score:        0,
-			DirectURL:    "",
-		}, false
+	var directURL string
+
+	var walk func(*html.Node)
+
+	walk = func(node *html.Node) {
+		if node == nil {
+			return
+		}
+
+		if node.Type == html.ElementNode && node.DataAtom == atom.Td && hasHTMLClass(node, "video-quality") {
+			qualityLabel = strings.TrimSpace(nodeTextContent(node))
+		}
+
+		if node.Type == html.ElementNode && node.DataAtom == atom.A {
+			href := strings.TrimSpace(htmlAttribute(node, "href"))
+			if href != "" && !strings.HasPrefix(href, "#") && directURL == "" {
+				directURL = resolveFacebookDownloadURL(baseURL, html.UnescapeString(href))
+			}
+		}
+
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+
+	walk(row)
+
+	if strings.TrimSpace(directURL) == "" || strings.Contains(strings.ToLower(qualityLabel), "kbps") {
+		return emptyFacebookDownloadCandidate(), false
 	}
 
 	return facebookDownloadCandidate{
@@ -397,10 +484,123 @@ func extractGetMyFBDownloadCandidate(
 	}, true
 }
 
-func normalizedGetMyFBResponseBody(responseBody []byte) (string, error) {
+func (client facebookClient) fetchFGetDownloadCandidates(
+	ctx context.Context,
+	facebookURL string,
+) ([]facebookDownloadCandidate, error) {
+	err := ctx.Err()
+	if err != nil {
+		return nil, fmt.Errorf(facebookRequestContextErrorFormat, err)
+	}
+
+	formValues := url.Values{
+		"id":     {facebookURL},
+		"locale": {facebookFGetLocale},
+	}
+
+	httpResponse, err := client.scraper.Post(
+		client.fgetProcessURL,
+		"application/x-www-form-urlencoded; charset=UTF-8",
+		strings.NewReader(formValues.Encode()),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("send fget request: %w", err)
+	}
+
+	defer func() {
+		_ = httpResponse.Body.Close()
+	}()
+
+	responseBody, err := io.ReadAll(httpResponse.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read fget response: %w", err)
+	}
+
+	if httpResponse.StatusCode < http.StatusOK || httpResponse.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf(
+			"fget request failed with status %d: %s: %w",
+			httpResponse.StatusCode,
+			strings.TrimSpace(string(responseBody)),
+			os.ErrInvalid,
+		)
+	}
+
+	err = ctx.Err()
+	if err != nil {
+		return nil, fmt.Errorf(facebookRequestContextErrorFormat, err)
+	}
+
+	return parseFGetDownloadCandidates(
+		client.fgetProcessURL,
+		httpResponse.Header.Get("Hx-Trigger"),
+		responseBody,
+	)
+}
+
+func parseFGetDownloadCandidates(
+	baseURL, responseTrigger string,
+	responseBody []byte,
+) ([]facebookDownloadCandidate, error) {
+	trimmedResponseBody, err := normalizedFGetResponseBody(responseBody)
+	if err != nil {
+		return nil, err
+	}
+
+	document, err := parseFacebookDownloadDocument(trimmedResponseBody, "parse fget result html")
+	if err != nil {
+		return nil, err
+	}
+
+	downloadCandidates := collectFacebookDownloadCandidates(
+		document,
+		func(node *html.Node) (facebookDownloadCandidate, bool) {
+			if node.Type != html.ElementNode || node.DataAtom != atom.A {
+				return emptyFacebookDownloadCandidate(), false
+			}
+
+			return extractFGetAnchorCandidate(baseURL, node)
+		},
+	)
+	if len(downloadCandidates) == 0 {
+		message := fgetDownloadErrorMessage(document, responseTrigger, trimmedResponseBody)
+
+		return nil, fmt.Errorf("fget response did not include video downloads: %s: %w", message, os.ErrInvalid)
+	}
+
+	sortFacebookDownloadCandidates(downloadCandidates)
+
+	return downloadCandidates, nil
+}
+
+func extractFGetAnchorCandidate(
+	baseURL string,
+	anchor *html.Node,
+) (facebookDownloadCandidate, bool) {
+	if !hasHTMLClass(anchor, "download-result") || hasHTMLClass(anchor, "mp3") {
+		return emptyFacebookDownloadCandidate(), false
+	}
+
+	href := strings.TrimSpace(htmlAttribute(anchor, "href"))
+	if href == "" {
+		return emptyFacebookDownloadCandidate(), false
+	}
+
+	qualityLabel := "SD"
+	if hasHTMLClass(anchor, "hd") {
+		qualityLabel = "HD"
+	}
+
+	return facebookDownloadCandidate{
+		QualityLabel: qualityLabel,
+		Score:        facebookDownloadQualityScore(qualityLabel),
+		DirectURL:    resolveFacebookDownloadURL(baseURL, html.UnescapeString(href)),
+	}, true
+}
+
+func normalizedFGetResponseBody(responseBody []byte) (string, error) {
 	trimmedResponseBody := strings.TrimSpace(string(responseBody))
 	if trimmedResponseBody == "" {
-		return "", fmt.Errorf("empty getmyfb response: %w", os.ErrInvalid)
+		return "", fmt.Errorf("empty fget response: %w", os.ErrInvalid)
 	}
 
 	if strings.HasPrefix(trimmedResponseBody, "{") {
@@ -411,7 +611,7 @@ func normalizedGetMyFBResponseBody(responseBody []byte) (string, error) {
 
 		err := json.Unmarshal(responseBody, &response)
 		if err != nil {
-			return "", fmt.Errorf("decode getmyfb response: %w", err)
+			return "", fmt.Errorf("decode fget response: %w", err)
 		}
 
 		message := strings.TrimSpace(response.Message)
@@ -423,7 +623,7 @@ func normalizedGetMyFBResponseBody(responseBody []byte) (string, error) {
 			message = trimmedResponseBody
 		}
 
-		return "", fmt.Errorf("getmyfb response failed: %s: %w", message, os.ErrInvalid)
+		return "", fmt.Errorf("fget response failed: %s: %w", message, os.ErrInvalid)
 	}
 
 	return trimmedResponseBody, nil
@@ -479,8 +679,8 @@ func sortFacebookDownloadCandidates(downloadCandidates []facebookDownloadCandida
 	})
 }
 
-func getMyFBDownloadErrorMessage(document *html.Node, responseTrigger string, responseBody string) string {
-	message := strings.TrimSpace(findGetMyFBErrorMessage(document))
+func fgetDownloadErrorMessage(document *html.Node, responseTrigger string, responseBody string) string {
+	message := strings.TrimSpace(findFGetErrorMessage(document))
 	if message == "" {
 		message = strings.TrimSpace(responseTrigger)
 	}
@@ -492,44 +692,6 @@ func getMyFBDownloadErrorMessage(document *html.Node, responseTrigger string, re
 	return message
 }
 
-func getMyFBDownloadCandidateDetails(
-	baseURL string,
-	row *html.Node,
-	qualityLabel string,
-) (string, bool) {
-	directURL := ""
-	skipCandidate := false
-
-	var walk func(*html.Node)
-
-	walk = func(node *html.Node) {
-		if node == nil {
-			return
-		}
-
-		if node.Type == html.ElementNode && node.DataAtom == atom.A {
-			if hasHTMLClass(node, "mp3") || strings.EqualFold(qualityLabel, "mp3") {
-				skipCandidate = true
-
-				return
-			}
-
-			href := strings.TrimSpace(htmlAttribute(node, "href"))
-			if href != "" && strings.EqualFold(strings.TrimSpace(nodeTextContent(node)), "Download") && directURL == "" {
-				directURL = resolveFacebookDownloadURL(baseURL, html.UnescapeString(href))
-			}
-		}
-
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			walk(child)
-		}
-	}
-
-	walk(row)
-
-	return directURL, skipCandidate
-}
-
 func emptyFacebookDownloadCandidate() facebookDownloadCandidate {
 	return facebookDownloadCandidate{
 		QualityLabel: "",
@@ -538,18 +700,7 @@ func emptyFacebookDownloadCandidate() facebookDownloadCandidate {
 	}
 }
 
-func facebookGetMyFBQualityLabel(row *html.Node) string {
-	qualityLabel := strings.TrimSpace(nodeTextContent(row))
-	if qualityLabel == "" {
-		return ""
-	}
-
-	qualityLabel = strings.TrimSpace(strings.TrimSuffix(qualityLabel, "Download"))
-
-	return strings.TrimSpace(qualityLabel)
-}
-
-func findGetMyFBErrorMessage(document *html.Node) string {
+func findFGetErrorMessage(document *html.Node) string {
 	if document == nil {
 		return ""
 	}
@@ -567,6 +718,13 @@ func findGetMyFBErrorMessage(document *html.Node) string {
 
 		if node.Type == html.ElementNode && hasHTMLClass(node, "result-login") {
 			return strings.TrimSpace(nodeTextContent(node))
+		}
+
+		if node.Type == html.ElementNode && node.DataAtom == atom.H2 {
+			text := strings.TrimSpace(nodeTextContent(node))
+			if text != "" {
+				return text
+			}
 		}
 
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -625,7 +783,7 @@ func resolveFacebookDownloadURL(pageURL, rawURL string) string {
 	return baseURL.ResolveReference(relativeURL).String()
 }
 
-func facebookGetMyFBDownloadHeaders(processURL string) (string, string) {
+func facebookDownloadHeaders(processURL string) (string, string) {
 	parsedURL, err := url.Parse(strings.TrimSpace(processURL))
 	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
 		return "", ""
@@ -656,6 +814,7 @@ func (client facebookClient) downloadVideo(
 	ctx context.Context,
 	downloadURL string,
 	sourceURL string,
+	providerURL string,
 ) ([]byte, string, string, error) {
 	httpRequest, err := http.NewRequestWithContext(
 		ctx,
@@ -667,9 +826,9 @@ func (client facebookClient) downloadVideo(
 		return nil, "", "", fmt.Errorf("create facebook video request: %w", err)
 	}
 
-	httpRequest.Header.Set("User-Agent", facebookGetMyFBDownloadUserAgent)
+	httpRequest.Header.Set("User-Agent", facebookDownloadUserAgent)
 
-	referer, origin := facebookGetMyFBDownloadHeaders(client.getMyFBProcessURL)
+	referer, origin := facebookDownloadHeaders(providerURL)
 	if referer != "" {
 		httpRequest.Header.Set("Referer", referer)
 	}

@@ -820,11 +820,14 @@ type facebookTestDownloadResponse struct {
 }
 
 type facebookTestServerConfig struct {
-	getMyFBProcessBody    string
-	getMyFBResponseHeader http.Header
-	downloads             map[string]facebookTestDownloadResponse
-	assertGetMyFB         func(url.Values)
-	assertDownloadRequest func(*http.Request)
+	fbDownloaderAjaxBody   string
+	fbDownloaderStatusCode int
+	assertFBDownloader     func(url.Values)
+	fgetProcessBody        string
+	fgetResponseHeader     http.Header
+	downloads              map[string]facebookTestDownloadResponse
+	assertFGet             func(url.Values)
+	assertDownloadRequest  func(*http.Request)
 }
 
 func newFacebookTestServer(
@@ -840,8 +843,10 @@ func newFacebookTestServer(
 		request *http.Request,
 	) {
 		switch request.URL.Path {
+		case "/api/ajaxSearch":
+			serveFacebookFBDownloaderAjax(t, writer, request, server.URL, config)
 		case "/process":
-			serveFacebookGetMyFBProcess(t, writer, request, server.URL, config)
+			serveFacebookFGetProcess(t, writer, request, server.URL, config)
 		default:
 			serveFacebookDownload(t, writer, request, config)
 		}
@@ -850,7 +855,7 @@ func newFacebookTestServer(
 	return server
 }
 
-func serveFacebookGetMyFBProcess(
+func serveFacebookFBDownloaderAjax(
 	t *testing.T,
 	writer http.ResponseWriter,
 	request *http.Request,
@@ -867,27 +872,68 @@ func serveFacebookGetMyFBProcess(
 
 	err := request.ParseForm()
 	if err != nil {
-		t.Fatalf("parse getmyfb form: %v", err)
+		t.Fatalf("parse fbdownloader form: %v", err)
 	}
 
-	if config.assertGetMyFB != nil {
-		config.assertGetMyFB(request.PostForm)
+	if config.assertFBDownloader != nil {
+		config.assertFBDownloader(request.PostForm)
+	}
+
+	if config.fbDownloaderStatusCode != 0 {
+		writer.WriteHeader(config.fbDownloaderStatusCode)
+		_, _ = writer.Write([]byte(config.fbDownloaderAjaxBody))
+
+		return
+	}
+
+	if config.fbDownloaderAjaxBody != "" {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(strings.ReplaceAll(config.fbDownloaderAjaxBody, "SERVER_URL", serverURL)))
+
+		return
+	}
+
+	writer.WriteHeader(http.StatusBadGateway)
+}
+
+func serveFacebookFGetProcess(
+	t *testing.T,
+	writer http.ResponseWriter,
+	request *http.Request,
+	serverURL string,
+	config facebookTestServerConfig,
+) {
+	t.Helper()
+
+	if request.Method != http.MethodPost {
+		t.Fatalf("unexpected request method: %s", request.Method)
+	}
+
+	request.Body = http.MaxBytesReader(writer, request.Body, 4096)
+
+	err := request.ParseForm()
+	if err != nil {
+		t.Fatalf("parse fget form: %v", err)
+	}
+
+	if config.assertFGet != nil {
+		config.assertFGet(request.PostForm)
 	}
 
 	if !strings.HasPrefix(
 		request.Header.Get("Content-Type"),
 		"application/x-www-form-urlencoded",
 	) {
-		t.Fatalf("unexpected getmyfb content type: %q", request.Header.Get("Content-Type"))
+		t.Fatalf("unexpected fget content type: %q", request.Header.Get("Content-Type"))
 	}
 
-	for key, values := range config.getMyFBResponseHeader {
+	for key, values := range config.fgetResponseHeader {
 		for _, value := range values {
 			writer.Header().Add(key, value)
 		}
 	}
 
-	_, _ = writer.Write([]byte(strings.ReplaceAll(config.getMyFBProcessBody, "SERVER_URL", serverURL)))
+	_, _ = writer.Write([]byte(strings.ReplaceAll(config.fgetProcessBody, "SERVER_URL", serverURL)))
 }
 
 func serveFacebookDownload(
@@ -958,26 +1004,47 @@ func newTestFacebookClient(server *httptest.Server) facebookClient {
 				return server.Client().Do(httpRequest)
 			},
 		},
-		getMyFBProcessURL: server.URL + "/process",
-		compressorURL:     server.URL,
-		pollInterval:      time.Millisecond,
+		fbDownloaderAjaxURL: server.URL + "/api/ajaxSearch",
+		fgetProcessURL:      server.URL + "/process",
+		compressorURL:       server.URL,
+		pollInterval:        time.Millisecond,
 	}
 }
 
-func facebookGetMyFBSearchFragment() string {
+func facebookFBDownloaderSearchJSON() string {
+	htmlBody := strings.Join([]string{
+		`<div class="detail"><table><tbody>`,
+		`<tr><td class="video-quality">720p (HD)</td><td>No</td>`,
+		`<td><a href="SERVER_URL/downloads/video-hd.mp4" class="button">Download</a></td></tr>`,
+		`<tr><td class="video-quality">360p (SD)</td><td>No</td>`,
+		`<td><a href="SERVER_URL/downloads/video-sd.mp4" class="button">Download</a></td></tr>`,
+		`<tr><td class="video-quality">320kbps</td><td>Yes</td>`,
+		`<td><a onclick="convertFile(this, 'mp3')" class="button">Render</a></td></tr>`,
+		`</tbody></table></div>`,
+	}, "")
+
+	encoded, err := json.Marshal(map[string]string{
+		"status": "ok",
+		"p":      "facebook",
+		"data":   htmlBody,
+	})
+	if err != nil {
+		return ""
+	}
+
+	return string(encoded)
+}
+
+func facebookFGetSearchFragment() string {
 	return strings.Join([]string{
-		`<section class="results"><div class="container">`,
-		`<figure class="results-item"><div class="results-item-image-wrapper">`,
-		`<img class="results-item-image" src="SERVER_URL/thumbnail.jpg" alt="Video thumbnail">`,
-		`</div><figcaption class="results-item-text">Preview</figcaption></figure>`,
-		`<div class="results-download"><ul class="results-list">`,
-		`<li class="results-list-item">720p(HD)`,
-		`<a href="/downloads/video-hd.mp4" class="bxmfunk-button ripple-btn hd-button">Download</a></li>`,
-		`<li class="results-list-item">360p(SD)`,
-		`<a href="/downloads/video-sd.mp4" class="bxmfunk-button ripple-btn sd-button">Download</a></li>`,
-		`<li class="results-list-item">Mp3`,
-		`<a href="/downloads/video-hd.mp4" data-id="123" class="mp3 bxmfunk-button ripple-btn sd-button">Download</a></li>`,
-		`</ul></div></div></section>`,
+		`<section class="results">`,
+		`<div><div>(HD)</div><a href="/downloads/video-hd.mp4" class="download-result hd">`,
+		`<span>Download</span></a></div>`,
+		`<div><div>(SD)</div><a href="/downloads/video-sd.mp4" class="download-result sd">`,
+		`<span>Download</span></a></div>`,
+		`<div><div>(Audio)</div><a href="/downloads/video-hd.mp4" class="mp3 download-result">`,
+		`<span>Download</span></a></div>`,
+		`</section>`,
 	}, "")
 }
 
@@ -1041,16 +1108,17 @@ func TestExtractFacebookURLsIgnoresURLsInAugmentedPromptSections(t *testing.T) {
 	}
 }
 
-func TestFacebookClientFetchDownloadsBestGetMyFBVideo(t *testing.T) {
+func TestFacebookClientFetchDownloadsBestFBDownloaderVideo(t *testing.T) {
 	t.Parallel()
 
 	submittedURL := ""
-	submittedLocale := ""
+	submittedVT := ""
 
 	server := newFacebookTestServer(t, facebookTestServerConfig{
-		getMyFBProcessBody: facebookGetMyFBSearchFragment(),
-		getMyFBResponseHeader: http.Header{
-			"Hx-Trigger": []string{"resultsuccess"},
+		fbDownloaderAjaxBody: facebookFBDownloaderSearchJSON(),
+		assertFBDownloader: func(formValues url.Values) {
+			submittedURL = formValues.Get("q")
+			submittedVT = formValues.Get("vt")
 		},
 		downloads: map[string]facebookTestDownloadResponse{
 			"/downloads/video-hd.mp4": {
@@ -1067,17 +1135,6 @@ func TestFacebookClientFetchDownloadsBestGetMyFBVideo(t *testing.T) {
 				statusCode:         0,
 				headers:            nil,
 			},
-			"/thumbnail.jpg": {
-				body:               "ignored",
-				contentType:        "image/jpeg",
-				contentDisposition: "",
-				statusCode:         0,
-				headers:            nil,
-			},
-		},
-		assertGetMyFB: func(formValues url.Values) {
-			submittedURL = formValues.Get("id")
-			submittedLocale = formValues.Get("locale")
 		},
 		assertDownloadRequest: nil,
 	})
@@ -1094,8 +1151,8 @@ func TestFacebookClientFetchDownloadsBestGetMyFBVideo(t *testing.T) {
 		t.Fatalf("unexpected submitted url: %q", submittedURL)
 	}
 
-	if submittedLocale != facebookGetMyFBLocale {
-		t.Fatalf("unexpected submitted locale: %q", submittedLocale)
+	if submittedVT != "home" {
+		t.Fatalf("unexpected submitted vt: %q", submittedVT)
 	}
 
 	if result.ResolvedURL != testFacebookURL {
@@ -1123,14 +1180,62 @@ func TestFacebookClientFetchDownloadsBestGetMyFBVideo(t *testing.T) {
 	}
 }
 
+func TestFacebookClientFetchFallsBackToFGetWhenFBDownloaderFails(t *testing.T) {
+	t.Parallel()
+
+	submittedURL := ""
+	submittedLocale := ""
+
+	server := newFacebookTestServer(t, facebookTestServerConfig{
+		fbDownloaderStatusCode: http.StatusTooManyRequests,
+		fbDownloaderAjaxBody:   "rate limited",
+		fgetProcessBody:        facebookFGetSearchFragment(),
+		fgetResponseHeader: http.Header{
+			"Hx-Trigger": []string{"resultsuccess"},
+		},
+		downloads: map[string]facebookTestDownloadResponse{
+			"/downloads/video-hd.mp4": {
+				body:               testVideoBody,
+				contentType:        "video/mp4",
+				contentDisposition: `attachment; filename="fget-resolved.mp4"`,
+			},
+			"/downloads/video-sd.mp4": {
+				body:        "sd-video",
+				contentType: "video/mp4",
+			},
+		},
+		assertFGet: func(formValues url.Values) {
+			submittedURL = formValues.Get("id")
+			submittedLocale = formValues.Get("locale")
+		},
+	})
+	defer server.Close()
+
+	client := newTestFacebookClient(server)
+
+	result, err := client.fetch(context.Background(), testFacebookURL)
+	if err != nil {
+		t.Fatalf("fetch facebook content via fallback: %v", err)
+	}
+
+	if submittedURL != testFacebookURL {
+		t.Fatalf("unexpected fget submitted url: %q", submittedURL)
+	}
+
+	if submittedLocale != facebookFGetLocale {
+		t.Fatalf("unexpected fget submitted locale: %q", submittedLocale)
+	}
+
+	if result.MediaPart[contentFieldFilename] != "fget-resolved.mp4" {
+		t.Fatalf("unexpected filename: %#v", result.MediaPart)
+	}
+}
+
 func TestFacebookClientFetchUsesSourceURLWhenContentDispositionIsMissing(t *testing.T) {
 	t.Parallel()
 
 	server := newFacebookTestServer(t, facebookTestServerConfig{
-		getMyFBProcessBody: facebookGetMyFBSearchFragment(),
-		getMyFBResponseHeader: http.Header{
-			"Hx-Trigger": []string{"resultsuccess"},
-		},
+		fbDownloaderAjaxBody: facebookFBDownloaderSearchJSON(),
 		downloads: map[string]facebookTestDownloadResponse{
 			"/downloads/video-hd.mp4": {
 				body:               testVideoBody,
@@ -1146,16 +1251,7 @@ func TestFacebookClientFetchUsesSourceURLWhenContentDispositionIsMissing(t *test
 				statusCode:         0,
 				headers:            nil,
 			},
-			"/thumbnail.jpg": {
-				body:               "ignored",
-				contentType:        "image/jpeg",
-				contentDisposition: "",
-				statusCode:         0,
-				headers:            nil,
-			},
 		},
-		assertGetMyFB:         nil,
-		assertDownloadRequest: nil,
 	})
 	defer server.Close()
 
@@ -1178,17 +1274,17 @@ func TestFacebookClientFetchUsesSourceURLWhenContentDispositionIsMissing(t *test
 	}
 }
 
-func TestFacebookClientFetchReturnsGetMyFBErrorWithoutDownloads(t *testing.T) {
+func TestFacebookClientFetchReturnsCombinedErrorWhenBothProvidersFail(t *testing.T) {
 	t.Parallel()
 
 	server := newFacebookTestServer(t, facebookTestServerConfig{
-		getMyFBProcessBody: `<div class="result-error">Private video</div>`,
-		getMyFBResponseHeader: http.Header{
+		fbDownloaderStatusCode: http.StatusOK,
+		fbDownloaderAjaxBody:   `{"status":"ok","mess":"Error: Video is private!"}`,
+		fgetProcessBody:        `<div class="result-error">Private video</div>`,
+		fgetResponseHeader: http.Header{
 			"Hx-Trigger": []string{"resulterror"},
 		},
-		downloads:             map[string]facebookTestDownloadResponse{},
-		assertGetMyFB:         nil,
-		assertDownloadRequest: nil,
+		downloads: map[string]facebookTestDownloadResponse{},
 	})
 	defer server.Close()
 
@@ -1199,21 +1295,18 @@ func TestFacebookClientFetchReturnsGetMyFBErrorWithoutDownloads(t *testing.T) {
 		t.Fatal("expected fetch facebook content to fail")
 	}
 
-	if !strings.Contains(err.Error(), "Private video") {
+	if !strings.Contains(err.Error(), "Video is private") || !strings.Contains(err.Error(), "Private video") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestFacebookClientFetchSendsBrowserHeadersForGetMyFBDownloads(t *testing.T) {
+func TestFacebookClientFetchSendsBrowserHeadersForDownloads(t *testing.T) {
 	t.Parallel()
 
 	var server *httptest.Server
 
 	server = newFacebookTestServer(t, facebookTestServerConfig{
-		getMyFBProcessBody: facebookGetMyFBSearchFragment(),
-		getMyFBResponseHeader: http.Header{
-			"Hx-Trigger": []string{"resultsuccess"},
-		},
+		fbDownloaderAjaxBody: facebookFBDownloaderSearchJSON(),
 		downloads: map[string]facebookTestDownloadResponse{
 			"/downloads/video-hd.mp4": {
 				body:               testVideoBody,
@@ -1229,20 +1322,8 @@ func TestFacebookClientFetchSendsBrowserHeadersForGetMyFBDownloads(t *testing.T)
 				statusCode:         0,
 				headers:            nil,
 			},
-			"/thumbnail.jpg": {
-				body:               "ignored",
-				contentType:        "image/jpeg",
-				contentDisposition: "",
-				statusCode:         0,
-				headers:            nil,
-			},
 		},
-		assertGetMyFB: nil,
 		assertDownloadRequest: func(request *http.Request) {
-			if request.URL.Path == "/thumbnail.jpg" {
-				return
-			}
-
 			if request.Header.Get("Referer") != server.URL+"/" {
 				t.Fatalf("unexpected referer header: %q", request.Header.Get("Referer"))
 			}
@@ -1251,7 +1332,7 @@ func TestFacebookClientFetchSendsBrowserHeadersForGetMyFBDownloads(t *testing.T)
 				t.Fatalf("unexpected origin header: %q", request.Header.Get("Origin"))
 			}
 
-			if request.Header.Get("User-Agent") != facebookGetMyFBDownloadUserAgent {
+			if request.Header.Get("User-Agent") != facebookDownloadUserAgent {
 				t.Fatalf("unexpected user agent header: %q", request.Header.Get("User-Agent"))
 			}
 		},
@@ -1270,12 +1351,13 @@ func TestFacebookClientFetchSendsBrowserHeadersForGetMyFBDownloads(t *testing.T)
 	}
 }
 
-func TestFacebookClientFetchRejectsEmptyGetMyFBDownloadResponses(t *testing.T) {
+func TestFacebookClientFetchRejectsEmptyDownloadResponses(t *testing.T) {
 	t.Parallel()
 
 	server := newFacebookTestServer(t, facebookTestServerConfig{
-		getMyFBProcessBody: facebookGetMyFBSearchFragment(),
-		getMyFBResponseHeader: http.Header{
+		fbDownloaderAjaxBody: facebookFBDownloaderSearchJSON(),
+		fgetProcessBody:      facebookFGetSearchFragment(),
+		fgetResponseHeader: http.Header{
 			"Hx-Trigger": []string{"resultsuccess"},
 		},
 		downloads: map[string]facebookTestDownloadResponse{
@@ -1297,16 +1379,7 @@ func TestFacebookClientFetchRejectsEmptyGetMyFBDownloadResponses(t *testing.T) {
 					"Hx-Trigger": []string{`{"cdn-error":"093"}`},
 				},
 			},
-			"/thumbnail.jpg": {
-				body:               "ignored",
-				contentType:        "image/jpeg",
-				contentDisposition: "",
-				statusCode:         0,
-				headers:            nil,
-			},
 		},
-		assertGetMyFB:         nil,
-		assertDownloadRequest: nil,
 	})
 	defer server.Close()
 
@@ -1329,11 +1402,13 @@ func TestFacebookClientFetchCompressesOversizedVideo(t *testing.T) {
 
 	var uploadFileBytes []byte
 
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var server *httptest.Server
+
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
-		case "/process":
-			writer.Header().Set("Hx-Trigger", "resultsuccess")
-			_, _ = writer.Write([]byte(facebookGetMyFBSearchFragment()))
+		case "/api/ajaxSearch":
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(strings.ReplaceAll(facebookFBDownloaderSearchJSON(), "SERVER_URL", server.URL)))
 		case "/downloads/video-hd.mp4":
 			writer.Header().Set("Content-Type", "video/mp4")
 			writer.Header().Set("Content-Disposition", `attachment; filename="original.mp4"`)
@@ -1418,11 +1493,13 @@ func TestFacebookClientFetchCompressFallbackOnFailure(t *testing.T) {
 
 	oversizedVideo := make([]byte, facebookMaxUploadBytes+1024)
 
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var server *httptest.Server
+
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
-		case "/process":
-			writer.Header().Set("Hx-Trigger", "resultsuccess")
-			_, _ = writer.Write([]byte(facebookGetMyFBSearchFragment()))
+		case "/api/ajaxSearch":
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(strings.ReplaceAll(facebookFBDownloaderSearchJSON(), "SERVER_URL", server.URL)))
 		case "/downloads/video-hd.mp4":
 			writer.Header().Set("Content-Type", "video/mp4")
 			writer.Header().Set("Content-Disposition", `attachment; filename="original.mp4"`)
